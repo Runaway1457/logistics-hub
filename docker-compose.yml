@@ -1,0 +1,105 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  db:
+    image: postgres:15-alpine
+    container_name: logistics-db
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-logistics}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-logistics123}
+      POSTGRES_DB: ${POSTGRES_DB:-logistics_hub}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-logistics} -d ${POSTGRES_DB:-logistics_hub}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - logistics-network
+
+  # FastAPI Backend
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: logistics-api
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-logistics}:${POSTGRES_PASSWORD:-logistics123}@db:5432/${POSTGRES_DB:-logistics_hub}
+      SECRET_KEY: ${SECRET_KEY:-your-secret-key-change-in-production-min-32-chars}
+      ALGORITHM: HS256
+      ACCESS_TOKEN_EXPIRE_MINUTES: 1440
+      LOG_LEVEL: INFO
+      ENABLE_ORTOOLS: ${ENABLE_ORTOOLS:-false}
+      AVG_SPEED_KMH: 25.0
+      COST_PER_KM_MOTO: 0.50
+      COST_PER_KM_VAN: 0.80
+      HUB_LAT: -23.5505
+      HUB_LON: -46.6333
+      REOPTIMIZE_THRESHOLD: 0.15
+      # V2 Features
+      ORCHESTRATION_ENABLED: ${ORCHESTRATION_ENABLED:-false}
+      ORCHESTRATION_INTERVAL_SEC: ${ORCHESTRATION_INTERVAL_SEC:-120}
+      REOPT_MIN_GAIN_PCT: 5.0
+      OSRM_ENABLED: ${OSRM_ENABLED:-false}
+      OSRM_URL: ${OSRM_URL:-http://osrm:5000}
+      DISTANCE_CACHE_TTL_HOURS: 24
+      DEDUP_WINDOW_MINUTES: 10
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - ./backend:/app
+      - simulation_output:/app/simulation/output
+    networks:
+      - logistics-network
+
+  # React Frontend
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_URL: ${VITE_API_URL:-http://localhost:8000}
+    container_name: logistics-frontend
+    ports:
+      - "3000:80"
+    depends_on:
+      - api
+    networks:
+      - logistics-network
+
+  # OSRM Routing Service (Optional - for real road distances)
+  # Enable with: docker compose --profile osrm up
+  osrm:
+    image: osrm/osrm-backend
+    container_name: logistics-osrm
+    profiles:
+      - osrm
+    command: osrm-routed --algorithm mld /data/sao-paulo.osrm
+    volumes:
+      - osrm_data:/data
+    ports:
+      - "5000:5000"
+    networks:
+      - logistics-network
+    healthcheck:
+      # OSRM doesn't have /health endpoint, test with a route request
+      test: ["CMD", "curl", "-f", "http://localhost:5000/route/v1/driving/0,0;0,0"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+volumes:
+  postgres_data:
+  osrm_data:
+  simulation_output:
+
+networks:
+  logistics-network:
+    driver: bridge
